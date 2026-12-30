@@ -1,0 +1,78 @@
+name: Fork Windows Release
+
+on:
+  push:
+    branches:
+      - "fork/*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Locate Windows SDK fxc.exe for GPUI release shaders
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) {
+            throw "fxc.exe not found in Windows Kits"
+          }
+          Write-Host "Using fxc.exe: $($fxc.FullName)"
+          $fxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run test suite
+        run: cargo test --locked
+
+      - name: Build release binaries
+        env:
+          JOYPAIR_RELEASE_BUILD: "1"
+        run: cargo build --locked --release --bins
+
+      - name: Package release archive and SHA256 checksums
+        shell: pwsh
+        run: |
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq joypair
+          $tag = "v$($package.version)"
+          $stage = "dist/JoyPair-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/joypair.exe" "$stage/"
+          Copy-Item "target/release/joypair-cli.exe" "$stage/"
+          Copy-Item "README.md" "$stage/"
+          Copy-Item "LICENSE" "$stage/"
+          Copy-Item "NOTICE" "$stage/"
+
+          $zip = "dist/JoyPair-$tag-windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+
+          $hashes = @(
+            Get-FileHash $zip -Algorithm SHA256
+            Get-FileHash "target/release/joypair.exe" -Algorithm SHA256
+            Get-FileHash "target/release/joypair-cli.exe" -Algorithm SHA256
+          ) | ForEach-Object {
+            "$($_.Hash.ToLower())  $([System.IO.Path]::GetFileName($_.Path))"
+          }
+          $hashes | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypair-windows-c829
+          path: |
+            dist/JoyPair-*-windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
