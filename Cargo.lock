@@ -3197,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "joypair"
-version = "0.6.4"
+version = "0.6.4-c829.1"
 dependencies = [
  "embed-resource",
  "gpui",
